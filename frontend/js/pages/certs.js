@@ -4,7 +4,8 @@
   const title = "出厂检定签";
   async function refresh() {
     const rows = await WH.get(api);
-    WH.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "status", "note"]);
+    WH.renderTable(document.getElementById("data-table"), rows.items || [],
+      ["id", "cert_no", "rate_no", "seal_code", "status", "target_badge", "note"]);
     const sum = await WH.get(api + "/summary");
     document.getElementById("summary-box").textContent = JSON.stringify(sum, null, 2);
   }

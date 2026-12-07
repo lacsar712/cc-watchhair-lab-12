@@ -32,3 +32,6 @@ body:not(.login-shell){display:grid;grid-template-columns:200px 1fr}
 .timeline a.active{border-left-color:var(--accent);color:var(--accent)}
 .brand{display:block;font-weight:700;color:var(--accent);margin:0 0 14px 8px}
 
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.checkline{display:flex;align-items:center;gap:6px;grid-column:1/-1}
+.checkline input{width:auto}

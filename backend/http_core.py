@@ -129,6 +129,58 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
             return json_bytes({"error": "未登录"}, 401) + (None, None, None)
         return json_bytes(gate.board()) + (None, None, None)
 
+    # 改日差写口：甲路直写 / 乙路切流账册。同批双改一路 200 一路 409。
+    if path == "/api/rates/drift" and method == "POST":
+        try:
+            u = require_write(req)
+        except PermissionError as e:
+            return json_bytes({"error": str(e)}, 403) + (None, None, None)
+        from services import rates_svc
+        from services.drift_intent import DriftConflict
+        try:
+            out = rates_svc.change_drift(body or {}, u["username"])
+        except DriftConflict as e:
+            return json_bytes({"error": str(e), "conflict": True}, 409) + (None, None, None)
+        except ValueError as e:
+            return json_bytes({"error": str(e)}, 400) + (None, None, None)
+        return json_bytes(out) + (None, None, None)
+    if path == "/api/rates/drift/stage" and method == "POST":
+        try:
+            u = require_write(req)
+        except PermissionError as e:
+            return json_bytes({"error": str(e)}, 403) + (None, None, None)
+        from services import rates_svc
+        from services.drift_intent import DriftConflict
+        try:
+            out = rates_svc.stage_drift(body or {}, u["username"])
+        except DriftConflict as e:
+            return json_bytes({"error": str(e), "conflict": True}, 409) + (None, None, None)
+        except ValueError as e:
+            return json_bytes({"error": str(e)}, 400) + (None, None, None)
+        return json_bytes({"item": out}) + (None, None, None)
+    if path.startswith("/api/rates/drift/promote/") and method == "POST":
+        try:
+            u = require_write(req)
+        except PermissionError as e:
+            return json_bytes({"error": str(e)}, 403) + (None, None, None)
+        batch_no = path.rsplit("/", 1)[-1]
+        from services import rates_svc
+        from services.drift_intent import DriftConflict
+        try:
+            out = rates_svc.promote_drift(batch_no, u["username"])
+        except DriftConflict as e:
+            return json_bytes({"error": str(e), "conflict": True}, 409) + (None, None, None)
+        except ValueError as e:
+            return json_bytes({"error": str(e)}, 400) + (None, None, None)
+        return json_bytes({"item": out}) + (None, None, None)
+    if path.startswith("/api/rates/drift/pack/") and method == "GET":
+        try:
+            require_login(req)
+        except PermissionError:
+            return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+        batch_no = path.rsplit("/", 1)[-1]
+        return json_bytes(gate.drift_pack(batch_no)) + (None, None, None)
+
     from services import API_MAP
     for slug, modname in API_MAP.items():
         base = f"/api/{slug}"

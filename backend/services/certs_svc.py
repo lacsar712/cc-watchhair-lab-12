@@ -10,7 +10,14 @@ from db import audit, connect, now_iso
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM final_cert ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    items = [dict(r) for r in rows]
+    # 检定签无假新目标徽：徽与走字席同源，半修态一律“引用待刷”
+    from services.hair_gate import _badge_map
+    with connect() as conn:
+        badges = _badge_map(conn)
+    for it in items:
+        it["target_badge"] = badges.get(it["rate_no"], "引用待刷")
+    return items
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:

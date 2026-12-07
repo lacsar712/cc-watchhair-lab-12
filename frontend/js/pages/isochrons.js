@@ -4,7 +4,12 @@
   const title = "等时性测";
   async function refresh() {
     const rows = await WH.get(api);
-    WH.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "status", "note"]);
+    const items = (rows.items || []).map((r) => Object.assign({}, r, {
+      ref_state: r.ref_fresh === 1 ? "已刷" : "未刷",
+      stale_flag: r.stale ? "引用停旧" : "齐套"
+    }));
+    WH.renderTable(document.getElementById("data-table"), items,
+      ["id", "iso_no", "bal_no", "delta_s", "status", "rate_ref_no", "ref_spd_s", "ref_state", "stale_flag", "note"]);
     const sum = await WH.get(api + "/summary");
     document.getElementById("summary-box").textContent = JSON.stringify(sum, null, 2);
   }

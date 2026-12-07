@@ -10,13 +10,120 @@ from db import audit, connect, now_iso
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM isochron_test ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+        live = {
+            dict(r)["id"]: dict(r)
+            for r in conn.execute(
+                """SELECT i.id, r.rate_no AS live_rate_no, r.spd_s AS live_spd_s
+                   FROM isochron_test i LEFT JOIN rate_run r ON r.id=i.rate_ref_id"""
+            ).fetchall()
+        }
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        lv = live.get(d["id"], {})
+        d["stale"] = not (
+            d.get("ref_fresh") == 1
+            and d.get("ref_spd_s") is not None
+            and lv.get("live_spd_s") is not None
+            and float(d["ref_spd_s"]) == float(lv["live_spd_s"])
+            and d.get("rate_ref_no") == lv.get("live_rate_no")
+        )
+        items.append(d)
+    return items
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         r = conn.execute("SELECT * FROM isochron_test WHERE id=?", (item_id,)).fetchone()
     return dict(r) if r else None
+
+
+def bind_rate_ref(iso_id: int, rate_id: int, actor: str) -> dict[str, Any]:
+    """把等时册记录挂到走字目标上，快照当前 spd_s 作为引用日差。"""
+    with connect() as conn:
+        iso = conn.execute("SELECT * FROM isochron_test WHERE id=?", (iso_id,)).fetchone()
+        if iso is None:
+            raise ValueError("等时记录不存在")
+        rate = conn.execute("SELECT * FROM rate_run WHERE id=?", (rate_id,)).fetchone()
+        if rate is None:
+            raise ValueError("走字记录不存在")
+        conn.execute(
+            """UPDATE isochron_test
+               SET rate_ref_id=?, rate_ref_no=?, ref_spd_s=?, ref_fresh=1, updated_at=?
+               WHERE id=?""",
+            (rate["id"], rate["rate_no"], float(rate["spd_s"]), now_iso(), iso_id),
+        )
+        conn.commit()
+    audit("isochron_test", iso_id, "bind_ref", f"等时引用挂接走字目标 {rate['rate_no']}", actor)
+    item = get_item(iso_id)
+    if not item:
+        raise ValueError("写入后读取失败")
+    return item
+
+
+def target_set(bal_no: str) -> list[dict[str, Any]]:
+    """等时性测读目标集合：联查等时册引用与走字席现行目标，标出陈旧引用。
+
+    半修态下走字目标已换而引用停旧时，stale=True，等时仍读旧目标值。
+    """
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT i.id, i.iso_no, i.bal_no, i.delta_s, i.status,
+                      i.rate_ref_id, i.rate_ref_no, i.ref_spd_s, i.ref_fresh,
+                      r.rate_no AS live_rate_no, r.spd_s AS live_spd_s
+               FROM isochron_test i
+               LEFT JOIN rate_run r ON r.id = i.rate_ref_id
+               WHERE i.bal_no=?
+               ORDER BY i.id""",
+            (bal_no,),
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        stale = not (
+            d["ref_fresh"] == 1
+            and d["ref_spd_s"] is not None
+            and d["live_spd_s"] is not None
+            and float(d["ref_spd_s"]) == float(d["live_spd_s"])
+            and d["rate_ref_no"] == d["live_rate_no"]
+        )
+        # 等时性测实际采用的目标：引用停旧时读旧目标（ref_spd_s），不读假新目标
+        d["spd_s"] = d["ref_spd_s"] if d["ref_spd_s"] is not None else d["live_spd_s"]
+        d["stale"] = stale
+        out.append(d)
+    return out
+
+
+def drift_readiness() -> dict[str, Any]:
+    """等时册自查（三红之等时册）：引用与走字现行目标不符即红。
+
+    半修只改走字目标不刷等时引用时，本假绿必须继续红。
+    """
+    items: list[str] = []
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT i.iso_no, i.bal_no, i.rate_ref_no, i.ref_spd_s, i.ref_fresh,
+                      r.rate_no AS live_rate_no, r.spd_s AS live_spd_s
+               FROM isochron_test i
+               LEFT JOIN rate_run r ON r.id = i.rate_ref_id
+               ORDER BY i.id"""
+        ).fetchall()
+    for r in rows:
+        d = dict(r)
+        if d.get("rate_ref_no") is None:
+            items.append(f"等时册·{d['iso_no']} 未挂走字目标引用，等时无目标可读")
+            continue
+        if d["ref_fresh"] != 1:
+            items.append(f"等时册·{d['iso_no']} 引用未刷新（ref_fresh=0）")
+            continue
+        if d["live_rate_no"] is None:
+            items.append(f"等时册·{d['iso_no']} 引用的走字目标 {d['rate_ref_no']} 已不存在")
+        elif float(d["ref_spd_s"]) != float(d["live_spd_s"]) or d["rate_ref_no"] != d["live_rate_no"]:
+            items.append(
+                f"等时册·{d['iso_no']} 引用停旧：引用目标={d['ref_spd_s']}，"
+                f"走字现行={d['live_spd_s']}，等时仍读旧目标"
+            )
+    return {"module": "isochrons_svc", "ok": not items, "items": items}
 
 
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:

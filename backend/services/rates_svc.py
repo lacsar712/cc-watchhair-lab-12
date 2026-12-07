@@ -10,13 +10,87 @@ from db import audit, connect, now_iso
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM rate_run ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    items = [dict(r) for r in rows]
+    # 走字列表同拒：每行带改日差拒因与目标徽
+    from services.hair_gate import _badge_map
+    with connect() as conn:
+        badges = _badge_map(conn)
+    for it in items:
+        it["drift_rejects"] = [
+            f"{x['batch_no']}｜{x['reason']}｜{x['created_at']}"
+            for x in drift_rejects(it["rate_no"])
+        ]
+        it["target_badge"] = badges.get(it["rate_no"], "引用待刷")
+    return items
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         r = conn.execute("SELECT * FROM rate_run WHERE id=?", (item_id,)).fetchone()
-    return dict(r) if r else None
+    if not r:
+        return None
+    item = dict(r)
+    # 拒因在走字详情
+    item["drift_rejects"] = [
+        f"{x['batch_no']}｜{x['reason']}｜{x['created_at']}"
+        for x in drift_rejects(item["rate_no"])
+    ]
+    return item
+
+
+def drift_rejects(rate_no: str) -> list[dict[str, Any]]:
+    from services.drift_intent import rejects_for_rate
+    return rejects_for_rate(rate_no)
+
+
+def change_drift(payload: dict[str, Any], actor: str) -> dict[str, Any]:
+    """甲路：改日差直写口。缺等时引用刷新则整笔回滚、正式零增。"""
+    from services.drift_intent import change_drift as _do
+    return _do(payload, actor)
+
+
+def stage_drift(payload: dict[str, Any], actor: str) -> dict[str, Any]:
+    """乙路：改日差意图沉切流账册，正式侧零写入。"""
+    from services.drift_intent import stage_drift as _do
+    return _do(payload, actor)
+
+
+def promote_drift(batch_no: str, actor: str) -> dict[str, Any]:
+    """乙路：切流包升正，同事务双写走字目标与等时引用。"""
+    from services.drift_intent import promote_drift as _do
+    return _do(batch_no, actor)
+
+
+def drift_readiness() -> dict[str, Any]:
+    """走字席自查（三红之走字席）：任一已挂等时引用的走字目标与引用不一致即红。
+
+    半修态（只改走字目标不刷等时引用）必须继续红，不许假绿。
+    """
+    items: list[str] = []
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT r.rate_no, r.bal_no, r.spd_s AS live_spd,
+                      i.rate_ref_no, i.ref_spd_s, i.ref_fresh,
+                      (SELECT COUNT(*) FROM isochron_test i2 WHERE i2.bal_no=r.bal_no) AS iso_n
+               FROM rate_run r
+               JOIN isochron_test i ON i.rate_ref_id = r.id
+               WHERE i.ref_fresh=1 OR i.rate_ref_id IS NOT NULL"""
+        ).fetchall()
+        bare = conn.execute(
+            """SELECT r.rate_no, r.bal_no FROM rate_run r
+               WHERE (SELECT COUNT(*) FROM isochron_test i WHERE i.bal_no=r.bal_no)=0"""
+        ).fetchall()
+    for r in rows:
+        d = dict(r)
+        if d["ref_fresh"] != 1 or d["ref_spd_s"] != d["live_spd"] or d["rate_ref_no"] != d["rate_no"]:
+            items.append(
+                f"走字席·{d['rate_no']} 日差目标={d['live_spd']} 与等时引用={d['ref_spd_s']} 不一致"
+                "（缺同事务刷新，正式目标不得视为生效）"
+            )
+    for r in bare:
+        d = dict(r)
+        items.append(f"走字席·{d['rate_no']} 无等时册可刷引用，改日差必拒")
+    return {"module": "rates_svc", "ok": not items, "items": items}
 
 
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
